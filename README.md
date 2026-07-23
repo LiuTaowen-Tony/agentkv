@@ -1,4 +1,4 @@
-# AgentKV
+# Introduction
 
 Phase-aware KV-cache eviction for agentic LLM serving, implemented as a plugin inside a
 compact SGLang-style inference engine.
