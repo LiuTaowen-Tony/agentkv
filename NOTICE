@@ -1,0 +1,15 @@
+AgentKV
+Copyright 2026 The AgentKV Authors
+
+This repository bundles third-party components under their own licenses:
+
+- engine/            Mini-SGLang, derived from SGLang (sgl-project).  License: MIT
+                     (see engine/LICENSE)
+- gorilla/           Berkeley Function Calling Leaderboard (BFCL), from the Gorilla
+                     project.  License: Apache-2.0 (see gorilla/LICENSE)
+- tau2-bench/        tau2-bench.  License: MIT (see tau2-bench/LICENSE)
+
+AgentKV-specific additions (the KV eviction plugins under
+engine/python/minisgl/eviction/, the compaction path under engine/python/minisgl/kvcache/
+and engine/python/minisgl/kernel/triton/kv_compact.py, and the experiment/ harness) are
+licensed under Apache-2.0 (see LICENSE). This is a placeholder pending final licensing.
