@@ -283,7 +283,7 @@ class Qwen3MiniSGLangPromptHandler(OpenAICompletionsHandler):
             messages=inference_data["message"],
             model=self.model_name,
             temperature=self.temperature,
-            max_tokens=int(os.getenv("MINISGLANG_BFCL_MAX_TOKENS", "16384")),
+            max_tokens=int(os.getenv("MINISGLANG_BFCL_MAX_TOKENS", "24576")),
             extra_body={"session_id": session_id},
         )
 
