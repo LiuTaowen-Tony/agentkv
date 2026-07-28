@@ -27,16 +27,8 @@ dist/
 *.pid
 experiment/runs/
 experiment/saved_runs/
-# tau2-bench writes simulation outputs here at runtime:
-tau2-bench/data/simulations/
-# BFCL writes generations/scores here at runtime:
-gorilla/berkeley-function-call-leaderboard/result/
-gorilla/berkeley-function-call-leaderboard/score/
 
 # Editors / OS
 .vscode/
 .idea/
 .DS_Store
-
-# BFCL runtime lock artifacts
-gorilla/berkeley-function-call-leaderboard/.file_locks/
