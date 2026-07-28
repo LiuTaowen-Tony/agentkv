@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import atexit
+import ctypes
 import json
 import os
 import signal
@@ -116,6 +117,17 @@ def load_env_file(path: Path) -> dict[str, str]:
     return values
 
 
+def _set_pdeathsig() -> None:
+    """Run in the child after fork: ask the kernel to SIGKILL us when the launching parent
+    dies, covering the case where the parent is SIGKILL'd (so atexit/killpg never run).
+    This only protects the direct child (the minisgl launcher); its own workers are
+    grandchildren and rely on the launcher's teardown or the process-group kill."""
+    PR_SET_PDEATHSIG = 1
+    ctypes.CDLL("libc.so.6", use_errno=True).prctl(PR_SET_PDEATHSIG, signal.SIGKILL)
+    if os.getppid() == 1:  # parent already died before prctl took effect
+        os._exit(1)
+
+
 def _stop_process_group(proc: subprocess.Popen, name: str) -> None:
     if proc.poll() is not None:
         return
@@ -198,8 +210,6 @@ class MiniSGLangServer:
         profile_compact: bool = False,
         compact_debug_artifacts: bool = False,
         compact_debug_dir: Path | None = None,
-        eviction_trace: bool = False,
-        eviction_trace_dir: Path | None = None,
     ):
         self.spec = model_spec(model_name)
         self.log_path = log_path
@@ -219,8 +229,6 @@ class MiniSGLangServer:
         self.profile_compact = profile_compact
         self.compact_debug_artifacts = compact_debug_artifacts
         self.compact_debug_dir = compact_debug_dir or (log_path.parent / "compact_debug")
-        self.eviction_trace = eviction_trace
-        self.eviction_trace_dir = eviction_trace_dir or (log_path.parent / "eviction_trace")
         self.port: int | None = None
         self.proc: subprocess.Popen[str] | None = None
         self._log_file = None
@@ -287,8 +295,6 @@ class MiniSGLangServer:
             cmd.append("--compact-debug-jsonl")
         if self.compact_debug_artifacts:
             cmd.append("--compact-debug")
-        if self.eviction_trace:
-            cmd.extend(["--eviction-trace", "--eviction-trace-dir", str(self.eviction_trace_dir)])
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
         self._log_file = self.log_path.open("a", encoding="utf-8", errors="replace")
         self._log_file.write(f"$ {' '.join(cmd)}\n")
@@ -302,6 +308,7 @@ class MiniSGLangServer:
                 stderr=subprocess.STDOUT,
                 text=True,
                 start_new_session=True,
+                preexec_fn=_set_pdeathsig,
             )
         except BaseException:
             self._close_log()

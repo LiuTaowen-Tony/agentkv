@@ -125,9 +125,6 @@ def run_model_domains(
     compact_interval: str,
     compact_after_prefill: bool,
     compact_before_park: bool,
-    profile_compact: bool,
-    compact_debug_artifacts: bool,
-    eviction_trace: bool,
     agent: str,
     user_llm: str,
     max_concurrency: str,
@@ -187,11 +184,6 @@ def run_model_domains(
         compact_interval=compact_interval,
         compact_after_prefill=compact_after_prefill,
         compact_before_park=compact_before_park,
-        profile_compact=profile_compact,
-        compact_debug_artifacts=compact_debug_artifacts,
-        compact_debug_dir=root_logs / "compact_debug",
-        eviction_trace=eviction_trace,
-        eviction_trace_dir=root_logs / "eviction_trace",
     ) as server:
         for domain in domains:
             job = jobs[domain]
@@ -222,11 +214,6 @@ def run_model_domains(
                         "compact_interval": compact_interval,
                         "compact_after_prefill": compact_after_prefill,
                         "compact_before_park": compact_before_park,
-                        "profile_compact": profile_compact,
-                        "compact_debug_artifacts": compact_debug_artifacts,
-                        "compact_debug_dir": str(root_logs / "compact_debug"),
-                        "eviction_trace": eviction_trace,
-                        "eviction_trace_dir": str(root_logs / "eviction_trace"),
                     },
                     "tau2": {
                         "agent": agent,
@@ -269,9 +256,6 @@ def _add_common_server_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--compact-interval", default="128")
     parser.add_argument("--compact-after-prefill", action=argparse.BooleanOptionalAction, default=False)
     parser.add_argument("--compact-before-park", action=argparse.BooleanOptionalAction, default=False)
-    parser.add_argument("--profile-compact", action="store_true")
-    parser.add_argument("--compact-debug-artifacts", action="store_true")
-    parser.add_argument("--eviction-trace", action="store_true")
 
 
 def run_from_args(argv: list[str]) -> int:
@@ -307,9 +291,6 @@ def run_from_args(argv: list[str]) -> int:
         compact_interval=args.compact_interval,
         compact_after_prefill=args.compact_after_prefill,
         compact_before_park=args.compact_before_park,
-        profile_compact=args.profile_compact,
-        compact_debug_artifacts=args.compact_debug_artifacts,
-        eviction_trace=args.eviction_trace,
         agent=args.agent,
         user_llm=args.user_llm,
         max_concurrency=args.max_concurrency,

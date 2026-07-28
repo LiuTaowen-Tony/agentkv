@@ -89,9 +89,6 @@ def run_job(
     compact_interval: str,
     compact_after_prefill: bool,
     compact_before_park: bool,
-    profile_compact: bool,
-    compact_debug_artifacts: bool,
-    eviction_trace: bool,
     bfcl_test_ids_file: str | None,
     include_input_log: bool,
     num_threads: str,
@@ -134,11 +131,6 @@ def run_job(
                 "compact_interval": compact_interval,
                 "compact_after_prefill": compact_after_prefill,
                 "compact_before_park": compact_before_park,
-                "profile_compact": profile_compact,
-                "compact_debug_artifacts": compact_debug_artifacts,
-                "compact_debug_dir": str(logs / "compact_debug"),
-                "eviction_trace": eviction_trace,
-                "eviction_trace_dir": str(logs / "eviction_trace"),
             },
             "bfcl": {
                 "num_threads": num_threads,
@@ -164,11 +156,6 @@ def run_job(
         compact_interval=compact_interval,
         compact_after_prefill=compact_after_prefill,
         compact_before_park=compact_before_park,
-        profile_compact=profile_compact,
-        compact_debug_artifacts=compact_debug_artifacts,
-        compact_debug_dir=logs / "compact_debug",
-        eviction_trace=eviction_trace,
-        eviction_trace_dir=logs / "eviction_trace",
     ) as server:
         return run_generate(
             bfcl_model=spec.bfcl_model,
@@ -195,9 +182,6 @@ def _add_common_server_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--compact-interval", default="128")
     parser.add_argument("--compact-after-prefill", action=argparse.BooleanOptionalAction, default=False)
     parser.add_argument("--compact-before-park", action=argparse.BooleanOptionalAction, default=False)
-    parser.add_argument("--profile-compact", action="store_true")
-    parser.add_argument("--compact-debug-artifacts", action="store_true")
-    parser.add_argument("--eviction-trace", action="store_true")
 
 
 def run_from_args(argv: list[str]) -> int:
@@ -212,7 +196,6 @@ def run_from_args(argv: list[str]) -> int:
     parser.add_argument("--include-input-log", action="store_true")
     _add_common_server_args(parser)
     args = parser.parse_args(argv)
-    num_threads = args.num_threads
     return run_job(
         experiment=args.experiment,
         run=args.run,
@@ -229,12 +212,9 @@ def run_from_args(argv: list[str]) -> int:
         compact_interval=args.compact_interval,
         compact_after_prefill=args.compact_after_prefill,
         compact_before_park=args.compact_before_park,
-        profile_compact=args.profile_compact,
-        compact_debug_artifacts=args.compact_debug_artifacts,
-        eviction_trace=args.eviction_trace,
         bfcl_test_ids_file=args.bfcl_test_ids_file,
         include_input_log=args.include_input_log,
-        num_threads=num_threads,
+        num_threads=args.num_threads,
         web_search_backend=args.web_search_backend,
     )
 
