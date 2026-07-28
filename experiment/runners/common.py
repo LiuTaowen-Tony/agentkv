@@ -6,10 +6,8 @@ import fcntl
 import hashlib
 import json
 import os
-import random
 import signal
 import shutil
-import socket
 import subprocess
 import sys
 import threading
@@ -27,9 +25,6 @@ SNAPSHOT_STORAGE_DIR = Path(os.environ.get("AGENTKV_CODE_SNAPSHOT_DIR", "/tmp/ag
 FLASHINFER_WORKSPACE_BASE = Path(
     os.environ.get("AGENTKV_FLASHINFER_WORKSPACE_BASE", "/tmp/agentkv_flashinfer_minisgl_profile")
 )
-RESERVATION_DIR = Path(os.environ.get("MINISGLANG_PORT_RESERVATION_DIR", "/tmp/agentkv_minisglang_ports"))
-PORT_RANGE_START = 29000
-PORT_RANGE_END = 39999
 
 
 @dataclass(frozen=True)
@@ -246,67 +241,6 @@ def load_env_file(path: Path) -> dict[str, str]:
     return values
 
 
-def port_in_use(port: int) -> bool:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.settimeout(0.2)
-        return sock.connect_ex(("127.0.0.1", port)) == 0
-
-
-class PortReservation:
-    def __init__(self, port: int, path: Path):
-        self.port = port
-        self.path = path
-
-    def release(self) -> None:
-        self.path.unlink(missing_ok=True)
-
-
-def allocate_port_pair(label: str) -> PortReservation:
-    RESERVATION_DIR.mkdir(parents=True, exist_ok=True)
-    lock_path = RESERVATION_DIR / "lock"
-    with lock_path.open("w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        _cleanup_stale_reservations()
-        candidates = list(range(PORT_RANGE_START, PORT_RANGE_END, 2))
-        start = random.randrange(len(candidates))
-        for port in candidates[start:] + candidates[:start]:
-            reserve_file = RESERVATION_DIR / f"{port}.reserve"
-            if reserve_file.exists() or port_in_use(port) or port_in_use(port + 1):
-                continue
-            reserve_file.write_text(
-                f"owner_pid={os.getpid()}\nlabel={label}\nport={port}\nreserved_at={timestamp()}\n"
-            )
-            return PortReservation(port, reserve_file)
-    raise RuntimeError(f"no free mini-sglang port pair found in [{PORT_RANGE_START}, {PORT_RANGE_END}]")
-
-
-def _cleanup_stale_reservations() -> None:
-    for reserve_file in RESERVATION_DIR.glob("*.reserve"):
-        pid = _read_reservation_owner(reserve_file)
-        if pid <= 0 or not _pid_alive(pid):
-            reserve_file.unlink(missing_ok=True)
-
-
-def _read_reservation_owner(path: Path) -> int:
-    try:
-        for line in path.read_text().splitlines():
-            if line.startswith("owner_pid="):
-                return int(line.split("=", 1)[1])
-    except OSError:
-        pass
-    except ValueError:
-        pass
-    return 0
-
-
-def _pid_alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except OSError:
-        return False
-    return True
-
-
 def _stop_process_group(proc: subprocess.Popen, name: str) -> None:
     if proc.poll() is not None:
         return
@@ -442,7 +376,6 @@ class MiniSGLangServer:
         self.eviction_trace_dir = eviction_trace_dir or (log_path.parent / "eviction_trace")
         self.port: int | None = None
         self.proc: subprocess.Popen[str] | None = None
-        self._reservation: PortReservation | None = None
         self._log_file = None
 
     @property
@@ -451,34 +384,14 @@ class MiniSGLangServer:
             raise RuntimeError("mini-sglang server has not started")
         return f"http://127.0.0.1:{self.port}/v1"
 
-    def start(self, max_attempts: int = 4) -> None:
+    def start(self) -> None:
         if self.proc is not None:
             return
-        # On a busy host the allocated port can be grabbed by another process between the
-        # availability check and the server's bind (a TOCTOU race that surfaces as
-        # "[Errno 98] address already in use"). Retry with a freshly allocated port.
-        last_err: BaseException | None = None
-        for attempt in range(1, max_attempts + 1):
-            try:
-                self._start_once()
-                return
-            except RuntimeError as err:
-                last_err = err
-                self.stop()  # idempotent: kills the proc, closes the log, frees the port
-                if attempt < max_attempts:
-                    print(
-                        f"[minisglang] start attempt {attempt}/{max_attempts} failed "
-                        f"({err}); retrying with a new port"
-                    )
-                    time.sleep(2)
-        assert last_err is not None
-        raise last_err
-
-    def _start_once(self) -> None:
-        self._reservation = allocate_port_pair(f"minisglang/{self.spec.name}")
-        self.port = self._reservation.port
-        if port_in_use(self.port) or port_in_use(self.port + 1):
-            raise RuntimeError(f"port {self.port} or {self.port + 1} is already in use")
+        # Fixed, deterministic port (no auto-allocation). Offset by the first visible GPU so
+        # runs on different GPUs don't collide; override the base with MINISGLANG_PORT.
+        base = int(os.environ.get("MINISGLANG_PORT", "30000"))
+        gpu = (self.cuda_visible_devices or "0").split(",")[0]
+        self.port = base + (int(gpu) * 8 if gpu.isdigit() else 0)
 
         env = os.environ.copy()
         env.setdefault("FLASHINFER_WORKSPACE_BASE", str(FLASHINFER_WORKSPACE_BASE))
@@ -545,7 +458,6 @@ class MiniSGLangServer:
             )
         except BaseException:
             self._close_log()
-            self._release_reservation()
             raise
         _register_server(self)
         try:
@@ -585,17 +497,11 @@ class MiniSGLangServer:
             self.proc = None
             _unregister_server(self)
             self._close_log()
-            self._release_reservation()
 
     def _close_log(self) -> None:
         if self._log_file is not None:
             self._log_file.close()
             self._log_file = None
-
-    def _release_reservation(self) -> None:
-        if self._reservation is not None:
-            self._reservation.release()
-            self._reservation = None
 
     def __enter__(self) -> "MiniSGLangServer":
         self.start()
