@@ -18,7 +18,7 @@ experiment/    runners + scripts that drive a benchmark against the engine
 mini-sglang / BFCL / tau2-bench carrying the AgentKV patches — so clone recursively:
 
 ```bash
-git clone --recursive git@github.com:LiuTaowen-Tony/agentkv-release.git
+git clone --recursive git@github.com:LiuTaowen-Tony/agentkv.git
 # already cloned non-recursively? pull the submodules in:
 git submodule update --init --recursive
 
