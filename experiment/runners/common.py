@@ -1,13 +1,9 @@
 from __future__ import annotations
 
 import atexit
-import fnmatch
-import fcntl
-import hashlib
 import json
 import os
 import signal
-import shutil
 import subprocess
 import sys
 import threading
@@ -20,8 +16,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 RUNS_DIR = ROOT / "experiment" / "runs"
-SNAPSHOT_DIR_NAME = "code_snapshot"
-SNAPSHOT_STORAGE_DIR = Path(os.environ.get("AGENTKV_CODE_SNAPSHOT_DIR", "/tmp/agentkv_code_snapshots"))
 FLASHINFER_WORKSPACE_BASE = Path(
     os.environ.get("AGENTKV_FLASHINFER_WORKSPACE_BASE", "/tmp/agentkv_flashinfer_minisgl_profile")
 )
@@ -102,125 +96,6 @@ def write_manifest(path: Path, data: dict) -> None:
     path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
 
 
-def create_code_snapshot(run_dir: Path) -> Path:
-    snapshot = _snapshot_storage_path(run_dir)
-    link_path = run_dir / SNAPSHOT_DIR_NAME
-    repo_snapshot = snapshot / "repo"
-    metadata_dir = snapshot / "metadata"
-    snapshot.mkdir(parents=True, exist_ok=True)
-    _ensure_snapshot_link(link_path, snapshot)
-    lock_path = snapshot / ".snapshot.lock"
-    with lock_path.open("w") as lock_file:
-        fcntl.flock(lock_file, fcntl.LOCK_EX)
-        if repo_snapshot.exists():
-            return repo_snapshot
-
-        print(f"[snapshot] creating code snapshot: {repo_snapshot}")
-        metadata_dir.mkdir(parents=True, exist_ok=True)
-        git_info = _git_metadata()
-        if git_info["dirty"]:
-            raise RuntimeError(
-                "refusing to create code snapshot from dirty git worktree; "
-                "commit or stash changes before starting a run:\n"
-                + git_info["status"]
-            )
-        write_manifest(metadata_dir / "git.json", git_info)
-        (metadata_dir / "git_status.txt").write_text(git_info["status"], encoding="utf-8")
-        (metadata_dir / "git_diff.patch").write_text(_git_output(["git", "diff", "HEAD", "--binary"]), encoding="utf-8")
-        (metadata_dir / "git_untracked.txt").write_text(
-            _git_output(["git", "ls-files", "--others", "--exclude-standard"]),
-            encoding="utf-8",
-        )
-
-        copy_items = (
-            (Path("experiment"), Path("experiment")),
-            (Path("engine"), Path("engine")),
-            (Path("gorilla/berkeley-function-call-leaderboard"), Path("gorilla/berkeley-function-call-leaderboard")),
-            (Path("tau2-bench"), Path("tau2-bench")),
-        )
-        for src_rel, dst_rel in copy_items:
-            src = ROOT / src_rel
-            if src.exists():
-                dst = repo_snapshot / dst_rel
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copytree(src, dst, ignore=_snapshot_ignore)
-    return repo_snapshot
-
-
-def _snapshot_storage_path(run_dir: Path) -> Path:
-    rel = run_dir.resolve().relative_to(RUNS_DIR.resolve())
-    digest = hashlib.sha1(str(rel).encode("utf-8")).hexdigest()[:12]
-    name = f"{slugify_name(str(rel))}_{digest}"
-    return SNAPSHOT_STORAGE_DIR / name / SNAPSHOT_DIR_NAME
-
-
-def _ensure_snapshot_link(link_path: Path, target: Path) -> None:
-    link_path.parent.mkdir(parents=True, exist_ok=True)
-    if link_path.is_symlink():
-        if link_path.resolve() == target.resolve():
-            return
-        link_path.unlink()
-    elif link_path.exists():
-        raise RuntimeError(f"refusing to replace non-symlink code snapshot path: {link_path}")
-    link_path.symlink_to(target, target_is_directory=True)
-
-
-def cleanup_code_snapshot(code_root: Path) -> None:
-    if code_root.name != "repo" or code_root.parent.name != SNAPSHOT_DIR_NAME:
-        raise RuntimeError(f"refusing to remove unexpected code snapshot path: {code_root}")
-    if not code_root.exists():
-        return
-    print(f"[snapshot] removing code snapshot repo: {code_root}")
-    shutil.rmtree(code_root)
-    write_manifest(
-        code_root.parent / "metadata" / "cleanup.json",
-        {"repo_removed_at": timestamp(), "removed_path": str(code_root)},
-    )
-
-
-def _git_metadata() -> dict:
-    commit = _git_output(["git", "rev-parse", "HEAD"]).strip()
-    branch = _git_output(["git", "rev-parse", "--abbrev-ref", "HEAD"]).strip()
-    status = _git_output(["git", "status", "--short"])
-    return {
-        "commit": commit,
-        "branch": branch,
-        "dirty": bool(status.strip()),
-        "status": status,
-        "recorded_at": timestamp(),
-    }
-
-
-def _git_output(cmd: list[str]) -> str:
-    try:
-        return subprocess.check_output(cmd, cwd=ROOT, text=True, stderr=subprocess.STDOUT)
-    except subprocess.CalledProcessError as exc:
-        return exc.output
-
-
-def _snapshot_ignore(src: str, names: list[str]) -> set[str]:
-    rel = Path(src).resolve().relative_to(ROOT)
-    skipped: set[str] = set()
-    for name in names:
-        child = rel / name
-        if name in {".git", ".venv", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", "node_modules"}:
-            skipped.add(name)
-        elif name == "htmlcov":
-            skipped.add(name)
-        elif name in {".env", ".env.local"}:
-            skipped.add(name)
-        elif child in {
-            Path("experiment/runs"),
-            Path("experiment/saved_runs"),
-            Path("tau2-bench/data"),
-            Path("tau2-bench/web"),
-        }:
-            skipped.add(name)
-        elif any(fnmatch.fnmatch(name, pattern) for pattern in ("*.pyc", "*.pyo", "*.log")):
-            skipped.add(name)
-    return skipped
-
-
 def ensure_env_file() -> Path:
     env_file = ROOT / ".env"
     if not env_file.exists():
@@ -266,14 +141,8 @@ def run_logged(
     *,
     cwd: Path | None = None,
     env: dict[str, str] | None = None,
-    stall_timeout_s: float | None = None,
 ) -> int:
-    """Run `cmd`, streaming its output to stdout and `log_path`.
-
-    If `stall_timeout_s` is set, a watchdog kills the process group when no output has been
-    produced for that long. This bounds hangs (e.g. a benchmark task that deadlocks and stops
-    making progress) without capping the wall-clock time of a healthy, still-progressing run.
-    """
+    """Run `cmd`, streaming its output to stdout and `log_path`."""
     log_path.parent.mkdir(parents=True, exist_ok=True)
     merged_env = os.environ.copy()
     if env:
@@ -291,37 +160,15 @@ def run_logged(
             bufsize=1,
             start_new_session=True,
         )
-        last_output = [time.time()]
-        stop_watchdog = threading.Event()
-
-        def _watchdog() -> None:
-            while not stop_watchdog.wait(30):
-                if stall_timeout_s and (time.time() - last_output[0]) > stall_timeout_s:
-                    msg = f"\n[run_logged] no output for {stall_timeout_s:.0f}s; killing (stalled)\n"
-                    sys.stdout.write(msg)
-                    log.write(msg)
-                    log.flush()
-                    _stop_process_group(proc, "workload")
-                    return
-
-        watchdog = None
-        if stall_timeout_s:
-            watchdog = threading.Thread(target=_watchdog, daemon=True)
-            watchdog.start()
         try:
             assert proc.stdout is not None
             for line in proc.stdout:
-                last_output[0] = time.time()
                 sys.stdout.write(line)
                 log.write(line)
             return proc.wait()
         except BaseException:
             _stop_process_group(proc, "workload")
             raise
-        finally:
-            stop_watchdog.set()
-            if watchdog is not None:
-                watchdog.join(timeout=5)
 
 
 _ACTIVE_SERVERS: set["MiniSGLangServer"] = set()

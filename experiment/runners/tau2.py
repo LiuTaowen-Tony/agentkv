@@ -11,8 +11,6 @@ from .common import (
     RUNS_DIR,
     MiniSGLangServer,
     auto_job_name,
-    cleanup_code_snapshot,
-    create_code_snapshot,
     ensure_env_file,
     load_env_file,
     model_spec,
@@ -105,12 +103,7 @@ def run_tau2_once(
     if num_tasks:
         cmd[cmd.index("--num-trials"):cmd.index("--num-trials")] = ["--num-tasks", num_tasks]
     print(f"[tau2] run={run} domain={domain} agent_llm={agent_llm} base_url={base_url}")
-    # tau2's own per-task timeout can fail to reap deadlocked simulations; bound the whole run
-    # by a no-progress watchdog (kills if no output for 20 min). Completed tasks are already
-    # written to results incrementally, so a stalled tail can still be scored.
-    return run_logged(
-        cmd, log_dir / "tau2.log", cwd=tau2_repo, env=env, stall_timeout_s=1200
-    )
+    return run_logged(cmd, log_dir / "tau2.log", cwd=tau2_repo, env=env)
 
 
 def run_model_domains(
@@ -150,123 +143,117 @@ def run_model_domains(
     root_run_dir = RUNS_DIR / experiment / run_root
     root_logs = root_run_dir / "logs"
     root_run_dir.mkdir(parents=True, exist_ok=True)
-    code_root = create_code_snapshot(root_run_dir)
-    try:
-        jobs = {
-            domain: {
-                "name": (
-                    "_".join(
-                        [
-                            job_timestamp,
-                            *(slugify_name(part) for part in (model_name, domain, split)),
-                        ]
-                    )
-                    if job_timestamp
-                    else auto_job_name(model_name, domain, split)
-                ),
-                "domain": domain,
-                "split": split,
-            }
-            for domain in domains
+    code_root = ROOT
+    jobs = {
+        domain: {
+            "name": (
+                "_".join(
+                    [
+                        job_timestamp,
+                        *(slugify_name(part) for part in (model_name, domain, split)),
+                    ]
+                )
+                if job_timestamp
+                else auto_job_name(model_name, domain, split)
+            ),
+            "domain": domain,
+            "split": split,
         }
-        write_manifest(
-            root_run_dir / "run_manifest.json",
-            {
-                "kind": "tau2_run",
-                "experiment": experiment,
-                "run": run_root,
-                "jobs_dir": str(root_run_dir / "jobs"),
-                "code_snapshot": str(code_root),
-                "code_snapshot_cleanup": "delete_repo_after_run",
-            },
-        )
-        print(f"[model-run] run_root={run_root} model={model_name} gpu={gpu or 'unset'} domains={' '.join(domains)}")
-        status = 0
-        with MiniSGLangServer(
-            model_name=model_name,
-            log_path=root_logs / f"minisglang_{timestamp()}_{model_name}_{split}.log",
-            code_root=code_root,
-            cuda_visible_devices=gpu,
-            memory_ratio=memory_ratio,
-            max_running_requests=max_running_requests,
-            cuda_graph_max_bs=cuda_graph_max_bs,
-            max_seq_len=max_seq_len,
-            max_extend_tokens=max_extend_tokens,
-            page_size=page_size,
-            eviction_plan=eviction_plan,
-            compact_interval=compact_interval,
-            compact_after_prefill=compact_after_prefill,
-            compact_before_park=compact_before_park,
-            profile_compact=profile_compact,
-            compact_debug_artifacts=compact_debug_artifacts,
-            compact_debug_dir=root_logs / "compact_debug",
-            eviction_trace=eviction_trace,
-            eviction_trace_dir=root_logs / "eviction_trace",
-        ) as server:
-            for domain in domains:
-                job = jobs[domain]
-                job_name = job["name"]
-                job_dir = root_run_dir / "jobs" / job_name
-                result_dir = ROOT / "tau2-bench" / "data" / "simulations" / experiment / run_root / job_name
-                write_manifest(
-                    job_dir / "job_manifest.json",
-                    {
-                        "kind": "tau2_job",
-                        "experiment": experiment,
-                        "run": run_root,
-                        "job": job_name,
-                        "model": model_name,
-                        "gpu": gpu,
-                        "domain": domain,
-                        "domain_summary": task_summary(split, [domain])[0],
-                        "result_dir": str(result_dir),
-                        "server": {
-                            "memory_ratio": memory_ratio,
-                            "max_seq_len": max_seq_len,
-                            "max_extend_tokens": max_extend_tokens or max_seq_len,
-                            "attention_backend": "fi",
-                            "max_running_requests": max_running_requests,
-                            "cuda_graph_max_bs": cuda_graph_max_bs,
-                            "page_size": page_size,
-                            "eviction_plan": eviction_plan,
-                            "compact_interval": compact_interval,
-                            "compact_after_prefill": compact_after_prefill,
-                            "compact_before_park": compact_before_park,
-                            "profile_compact": profile_compact,
-                            "compact_debug_artifacts": compact_debug_artifacts,
-                            "compact_debug_dir": str(root_logs / "compact_debug"),
-                            "eviction_trace": eviction_trace,
-                            "eviction_trace_dir": str(root_logs / "eviction_trace"),
-                        },
-                        "tau2": {
-                            "agent": agent,
-                            "user_llm": user_llm,
-                            "max_concurrency": max_concurrency,
-                            "timeout": timeout,
-                            "num_tasks": num_tasks,
-                            "split": split,
-                        },
-                        "code_snapshot": str(code_root),
+        for domain in domains
+    }
+    write_manifest(
+        root_run_dir / "run_manifest.json",
+        {
+            "kind": "tau2_run",
+            "experiment": experiment,
+            "run": run_root,
+            "jobs_dir": str(root_run_dir / "jobs"),
+        },
+    )
+    print(f"[model-run] run_root={run_root} model={model_name} gpu={gpu or 'unset'} domains={' '.join(domains)}")
+    status = 0
+    with MiniSGLangServer(
+        model_name=model_name,
+        log_path=root_logs / f"minisglang_{timestamp()}_{model_name}_{split}.log",
+        code_root=code_root,
+        cuda_visible_devices=gpu,
+        memory_ratio=memory_ratio,
+        max_running_requests=max_running_requests,
+        cuda_graph_max_bs=cuda_graph_max_bs,
+        max_seq_len=max_seq_len,
+        max_extend_tokens=max_extend_tokens,
+        page_size=page_size,
+        eviction_plan=eviction_plan,
+        compact_interval=compact_interval,
+        compact_after_prefill=compact_after_prefill,
+        compact_before_park=compact_before_park,
+        profile_compact=profile_compact,
+        compact_debug_artifacts=compact_debug_artifacts,
+        compact_debug_dir=root_logs / "compact_debug",
+        eviction_trace=eviction_trace,
+        eviction_trace_dir=root_logs / "eviction_trace",
+    ) as server:
+        for domain in domains:
+            job = jobs[domain]
+            job_name = job["name"]
+            job_dir = root_run_dir / "jobs" / job_name
+            result_dir = ROOT / "tau2-bench" / "data" / "simulations" / experiment / run_root / job_name
+            write_manifest(
+                job_dir / "job_manifest.json",
+                {
+                    "kind": "tau2_job",
+                    "experiment": experiment,
+                    "run": run_root,
+                    "job": job_name,
+                    "model": model_name,
+                    "gpu": gpu,
+                    "domain": domain,
+                    "domain_summary": task_summary(split, [domain])[0],
+                    "result_dir": str(result_dir),
+                    "server": {
+                        "memory_ratio": memory_ratio,
+                        "max_seq_len": max_seq_len,
+                        "max_extend_tokens": max_extend_tokens or max_seq_len,
+                        "attention_backend": "fi",
+                        "max_running_requests": max_running_requests,
+                        "cuda_graph_max_bs": cuda_graph_max_bs,
+                        "page_size": page_size,
+                        "eviction_plan": eviction_plan,
+                        "compact_interval": compact_interval,
+                        "compact_after_prefill": compact_after_prefill,
+                        "compact_before_park": compact_before_park,
+                        "profile_compact": profile_compact,
+                        "compact_debug_artifacts": compact_debug_artifacts,
+                        "compact_debug_dir": str(root_logs / "compact_debug"),
+                        "eviction_trace": eviction_trace,
+                        "eviction_trace_dir": str(root_logs / "eviction_trace"),
                     },
-                )
-                status = status or run_tau2_once(
-                    experiment=experiment,
-                    run=f"{run_root}/{job_name}",
-                    domain=domain,
-                    split=split,
-                    agent_llm=spec.tau2_agent_llm,
-                    base_url=server.base_url,
-                    log_dir=job_dir / "logs",
-                    code_root=code_root,
-                    agent=agent,
-                    user_llm=user_llm,
-                    max_concurrency=max_concurrency,
-                    timeout=timeout,
-                    num_tasks=num_tasks,
-                )
-        return status
-    finally:
-        cleanup_code_snapshot(code_root)
+                    "tau2": {
+                        "agent": agent,
+                        "user_llm": user_llm,
+                        "max_concurrency": max_concurrency,
+                        "timeout": timeout,
+                        "num_tasks": num_tasks,
+                        "split": split,
+                    },
+                },
+            )
+            status = status or run_tau2_once(
+                experiment=experiment,
+                run=f"{run_root}/{job_name}",
+                domain=domain,
+                split=split,
+                agent_llm=spec.tau2_agent_llm,
+                base_url=server.base_url,
+                log_dir=job_dir / "logs",
+                code_root=code_root,
+                agent=agent,
+                user_llm=user_llm,
+                max_concurrency=max_concurrency,
+                timeout=timeout,
+                num_tasks=num_tasks,
+            )
+    return status
 
 
 def _add_common_server_args(parser: argparse.ArgumentParser) -> None:

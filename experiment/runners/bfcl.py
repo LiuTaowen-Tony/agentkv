@@ -11,8 +11,6 @@ from .common import (
     RUNS_DIR,
     MiniSGLangServer,
     auto_job_name,
-    cleanup_code_snapshot,
-    create_code_snapshot,
     ensure_env_file,
     load_env_file,
     model_spec,
@@ -104,91 +102,86 @@ def run_job(
     logs = run_dir / "logs"
     result_dir = run_dir / "results"
     logs.mkdir(parents=True, exist_ok=True)
-    code_root = create_code_snapshot(run_dir)
-    try:
-        if bfcl_test_ids_file:
-            src = Path(bfcl_test_ids_file)
-            if not src.is_absolute():
-                src = ROOT / src
-            if not src.is_file():
-                raise RuntimeError(f"missing BFCL test ids file: {src}")
-            dst = code_root / "gorilla" / "berkeley-function-call-leaderboard" / "test_case_ids_to_generate.json"
-            shutil.copyfile(src, dst)
-        write_manifest(
-            run_dir / "run_manifest.json",
-            {
-                "kind": "bfcl",
-                "experiment": experiment,
-                "run": run,
-                "job": job_name,
-                "model": model_name,
-                "bfcl_model": spec.bfcl_model,
-                "task": task,
-                "gpu": gpu,
-                "result_dir": str(result_dir),
-                "server": {
-                    "memory_ratio": memory_ratio,
-                    "max_seq_len": max_seq_len,
-                    "max_extend_tokens": max_extend_tokens or max_seq_len,
-                    "attention_backend": "fi",
-                    "max_running_requests": max_running_requests,
-                    "cuda_graph_max_bs": cuda_graph_max_bs,
-                    "eviction_plan": eviction_plan,
-                    "compact_interval": compact_interval,
-                    "compact_after_prefill": compact_after_prefill,
-                    "compact_before_park": compact_before_park,
-                    "profile_compact": profile_compact,
-                    "compact_debug_artifacts": compact_debug_artifacts,
-                    "compact_debug_dir": str(logs / "compact_debug"),
-                    "eviction_trace": eviction_trace,
-                    "eviction_trace_dir": str(logs / "eviction_trace"),
-                },
-                "bfcl": {
-                    "num_threads": num_threads,
-                    "web_search_backend": web_search_backend,
-                    "run_ids": bool(bfcl_test_ids_file),
-                    "test_ids_file": bfcl_test_ids_file,
-                    "include_input_log": include_input_log,
-                },
-                "code_snapshot": str(code_root),
-                "code_snapshot_cleanup": "delete_repo_after_run",
+    code_root = ROOT
+    if bfcl_test_ids_file:
+        src = Path(bfcl_test_ids_file)
+        if not src.is_absolute():
+            src = ROOT / src
+        if not src.is_file():
+            raise RuntimeError(f"missing BFCL test ids file: {src}")
+        dst = code_root / "gorilla" / "berkeley-function-call-leaderboard" / "test_case_ids_to_generate.json"
+        shutil.copyfile(src, dst)
+    write_manifest(
+        run_dir / "run_manifest.json",
+        {
+            "kind": "bfcl",
+            "experiment": experiment,
+            "run": run,
+            "job": job_name,
+            "model": model_name,
+            "bfcl_model": spec.bfcl_model,
+            "task": task,
+            "gpu": gpu,
+            "result_dir": str(result_dir),
+            "server": {
+                "memory_ratio": memory_ratio,
+                "max_seq_len": max_seq_len,
+                "max_extend_tokens": max_extend_tokens or max_seq_len,
+                "attention_backend": "fi",
+                "max_running_requests": max_running_requests,
+                "cuda_graph_max_bs": cuda_graph_max_bs,
+                "eviction_plan": eviction_plan,
+                "compact_interval": compact_interval,
+                "compact_after_prefill": compact_after_prefill,
+                "compact_before_park": compact_before_park,
+                "profile_compact": profile_compact,
+                "compact_debug_artifacts": compact_debug_artifacts,
+                "compact_debug_dir": str(logs / "compact_debug"),
+                "eviction_trace": eviction_trace,
+                "eviction_trace_dir": str(logs / "eviction_trace"),
             },
-        )
-        print(f"[job] name={job_name} model={model_name} gpu={gpu or 'unset'}")
-        with MiniSGLangServer(
-            model_name=model_name,
-            log_path=logs / f"minisglang_{timestamp()}_{job_name}.log",
+            "bfcl": {
+                "num_threads": num_threads,
+                "web_search_backend": web_search_backend,
+                "run_ids": bool(bfcl_test_ids_file),
+                "test_ids_file": bfcl_test_ids_file,
+                "include_input_log": include_input_log,
+            },
+        },
+    )
+    print(f"[job] name={job_name} model={model_name} gpu={gpu or 'unset'}")
+    with MiniSGLangServer(
+        model_name=model_name,
+        log_path=logs / f"minisglang_{timestamp()}_{job_name}.log",
+        code_root=code_root,
+        cuda_visible_devices=gpu,
+        memory_ratio=memory_ratio,
+        max_running_requests=max_running_requests,
+        cuda_graph_max_bs=cuda_graph_max_bs,
+        max_seq_len=max_seq_len,
+        max_extend_tokens=max_extend_tokens,
+        eviction_plan=eviction_plan,
+        compact_interval=compact_interval,
+        compact_after_prefill=compact_after_prefill,
+        compact_before_park=compact_before_park,
+        profile_compact=profile_compact,
+        compact_debug_artifacts=compact_debug_artifacts,
+        compact_debug_dir=logs / "compact_debug",
+        eviction_trace=eviction_trace,
+        eviction_trace_dir=logs / "eviction_trace",
+    ) as server:
+        return run_generate(
+            bfcl_model=spec.bfcl_model,
+            task=task,
+            result_dir=result_dir,
+            base_url=server.base_url,
+            log_path=logs / f"bfcl_{job_name}.log",
             code_root=code_root,
-            cuda_visible_devices=gpu,
-            memory_ratio=memory_ratio,
-            max_running_requests=max_running_requests,
-            cuda_graph_max_bs=cuda_graph_max_bs,
-            max_seq_len=max_seq_len,
-            max_extend_tokens=max_extend_tokens,
-            eviction_plan=eviction_plan,
-            compact_interval=compact_interval,
-            compact_after_prefill=compact_after_prefill,
-            compact_before_park=compact_before_park,
-            profile_compact=profile_compact,
-            compact_debug_artifacts=compact_debug_artifacts,
-            compact_debug_dir=logs / "compact_debug",
-            eviction_trace=eviction_trace,
-            eviction_trace_dir=logs / "eviction_trace",
-        ) as server:
-            return run_generate(
-                bfcl_model=spec.bfcl_model,
-                task=task,
-                result_dir=result_dir,
-                base_url=server.base_url,
-                log_path=logs / f"bfcl_{job_name}.log",
-                code_root=code_root,
-                num_threads=num_threads,
-                web_search_backend=web_search_backend,
-                run_ids=bool(bfcl_test_ids_file),
-                include_input_log=include_input_log,
-            )
-    finally:
-        cleanup_code_snapshot(code_root)
+            num_threads=num_threads,
+            web_search_backend=web_search_backend,
+            run_ids=bool(bfcl_test_ids_file),
+            include_input_log=include_input_log,
+        )
 
 
 def _add_common_server_args(parser: argparse.ArgumentParser) -> None:
