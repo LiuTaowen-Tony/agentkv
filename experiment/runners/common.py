@@ -332,7 +332,14 @@ def run_logged(
     *,
     cwd: Path | None = None,
     env: dict[str, str] | None = None,
+    stall_timeout_s: float | None = None,
 ) -> int:
+    """Run `cmd`, streaming its output to stdout and `log_path`.
+
+    If `stall_timeout_s` is set, a watchdog kills the process group when no output has been
+    produced for that long. This bounds hangs (e.g. a benchmark task that deadlocks and stops
+    making progress) without capping the wall-clock time of a healthy, still-progressing run.
+    """
     log_path.parent.mkdir(parents=True, exist_ok=True)
     merged_env = os.environ.copy()
     if env:
@@ -350,15 +357,37 @@ def run_logged(
             bufsize=1,
             start_new_session=True,
         )
+        last_output = [time.time()]
+        stop_watchdog = threading.Event()
+
+        def _watchdog() -> None:
+            while not stop_watchdog.wait(30):
+                if stall_timeout_s and (time.time() - last_output[0]) > stall_timeout_s:
+                    msg = f"\n[run_logged] no output for {stall_timeout_s:.0f}s; killing (stalled)\n"
+                    sys.stdout.write(msg)
+                    log.write(msg)
+                    log.flush()
+                    _stop_process_group(proc, "workload")
+                    return
+
+        watchdog = None
+        if stall_timeout_s:
+            watchdog = threading.Thread(target=_watchdog, daemon=True)
+            watchdog.start()
         try:
             assert proc.stdout is not None
             for line in proc.stdout:
+                last_output[0] = time.time()
                 sys.stdout.write(line)
                 log.write(line)
             return proc.wait()
         except BaseException:
             _stop_process_group(proc, "workload")
             raise
+        finally:
+            stop_watchdog.set()
+            if watchdog is not None:
+                watchdog.join(timeout=5)
 
 
 _ACTIVE_SERVERS: set["MiniSGLangServer"] = set()
@@ -422,13 +451,33 @@ class MiniSGLangServer:
             raise RuntimeError("mini-sglang server has not started")
         return f"http://127.0.0.1:{self.port}/v1"
 
-    def start(self) -> None:
+    def start(self, max_attempts: int = 4) -> None:
         if self.proc is not None:
             return
+        # On a busy host the allocated port can be grabbed by another process between the
+        # availability check and the server's bind (a TOCTOU race that surfaces as
+        # "[Errno 98] address already in use"). Retry with a freshly allocated port.
+        last_err: BaseException | None = None
+        for attempt in range(1, max_attempts + 1):
+            try:
+                self._start_once()
+                return
+            except RuntimeError as err:
+                last_err = err
+                self.stop()  # idempotent: kills the proc, closes the log, frees the port
+                if attempt < max_attempts:
+                    print(
+                        f"[minisglang] start attempt {attempt}/{max_attempts} failed "
+                        f"({err}); retrying with a new port"
+                    )
+                    time.sleep(2)
+        assert last_err is not None
+        raise last_err
+
+    def _start_once(self) -> None:
         self._reservation = allocate_port_pair(f"minisglang/{self.spec.name}")
         self.port = self._reservation.port
         if port_in_use(self.port) or port_in_use(self.port + 1):
-            self._release_reservation()
             raise RuntimeError(f"port {self.port} or {self.port + 1} is already in use")
 
         env = os.environ.copy()

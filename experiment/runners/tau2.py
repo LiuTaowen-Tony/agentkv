@@ -105,7 +105,12 @@ def run_tau2_once(
     if num_tasks:
         cmd[cmd.index("--num-trials"):cmd.index("--num-trials")] = ["--num-tasks", num_tasks]
     print(f"[tau2] run={run} domain={domain} agent_llm={agent_llm} base_url={base_url}")
-    return run_logged(cmd, log_dir / "tau2.log", cwd=tau2_repo, env=env)
+    # tau2's own per-task timeout can fail to reap deadlocked simulations; bound the whole run
+    # by a no-progress watchdog (kills if no output for 20 min). Completed tasks are already
+    # written to results incrementally, so a stalled tail can still be scored.
+    return run_logged(
+        cmd, log_dir / "tau2.log", cwd=tau2_repo, env=env, stall_timeout_s=1200
+    )
 
 
 def run_model_domains(
