@@ -42,6 +42,15 @@ Select a policy with `--eviction-plan` (server) or `EVICTION_PLAN=` (runner), as
 - `triattn-<budget>` — TriAttention (requires external calibration stats; see
   `engine/python/minisgl/eviction/triattention_stats/README.md`)
 
+## Claw evaluation
+
+The `perf/claw-batching` branch includes the Claw adapter and the pinned engine
+changes for Muse/North models, persistent-session cleanup, concurrent admission,
+and bounded-memory R1KV scoring. See the [runtime guide](experiment/claw_eval/OPEN_SOURCE_RUNTIME.md)
+for dependencies, comparison settings, and limitations, and the
+[pilot notes](experiment/claw_eval/README.md) for the original validation history.
+Evaluation traces and model weights are not included.
+
 ## License
 
 AgentKV code is Apache-2.0 (see `LICENSE`). Bundled components keep their upstream licenses —
